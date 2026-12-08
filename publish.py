@@ -1,5 +1,6 @@
 """Publish the next certiPass carousel once per Chișinău date."""
 
+import argparse
 import json
 import os
 import sys
@@ -46,7 +47,10 @@ def load_current_token():
     try:
         return cipher().decrypt(TOKEN_FILE.read_bytes().strip()).decode("utf-8")
     except (InvalidToken, UnicodeError) as exc:
-        raise RuntimeError("Saved token cannot be decrypted; check META_ACCESS_TOKEN") from exc
+        raise RuntimeError(
+            "Saved token cannot be decrypted with META_ACCESS_TOKEN. "
+            "If the GitHub secret was replaced, run the replace-token action."
+        ) from exc
 
 
 def refresh_token(current_token):
@@ -61,7 +65,25 @@ def refresh_token(current_token):
                 raise RuntimeError("Meta returned no refreshed token")
             return result["access_token"]
     except HTTPError as exc:
-        raise RuntimeError(f"Meta token refresh failed (HTTP {exc.code}); reauthorize before it expires") from exc
+        try:
+            error = json.loads(exc.read()).get("error", {})
+            code = error.get("code")
+            subcode = error.get("error_subcode")
+        except (ValueError, UnicodeError, AttributeError):
+            code = subcode = None
+        detail = f"HTTP {exc.code}"
+        if isinstance(code, int):
+            detail += f", Meta code {code}"
+        if isinstance(subcode, int):
+            detail += f", subcode {subcode}"
+        hint = (
+            " If the token is invalid or expired, obtain a fresh long-lived token, "
+            "update META_ACCESS_TOKEN and run the replace-token action."
+            if exc.code in (400, 401, 403) else ""
+        )
+        raise RuntimeError(f"Meta token refresh failed ({detail}).{hint}") from exc
+    except URLError as exc:
+        raise RuntimeError("Could not connect to Meta to refresh the token; retry later.") from exc
 
 
 def request(path, params=None, method="GET"):
@@ -153,38 +175,65 @@ def publish_carousel(day, caption):
 def save_state(state):
     STATE.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
+def store_token(token, seed):
+    key = base64.urlsafe_b64encode(hashlib.sha256(seed.encode("utf-8")).digest())
+    TOKEN_FILE.write_bytes(Fernet(key).encrypt(token.encode("utf-8")) + b"\n")
 
 
-
-def main():
+def main(mode="publish"):
     global TOKEN
-    if not TOKEN or not IG_USER_ID or not MEDIA_BASE_URL:
-        raise RuntimeError("Set META_ACCESS_TOKEN, IG_USER_ID and MEDIA_BASE_URL in GitHub settings")
-    posts = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    state = json.loads(STATE.read_text(encoding="utf-8"))
+    if not TOKEN or not IG_USER_ID:
+        raise RuntimeError("Set META_ACCESS_TOKEN and IG_USER_ID in GitHub settings.")
     today = datetime.now(TZ).date().isoformat()
+    state = json.loads(STATE.read_text(encoding="utf-8"))
     original_token = TOKEN
+
+    if mode == "replace-token":
+        # Validate the new GitHub secret directly, not the old encrypted token.
+        # This is a read-only Instagram request. Do not mention or log the secret.
+        recent_captions()
+        store_token(original_token, original_token)
+        state["token_refreshed_at"] = today
+        save_state(state)
+        announce("Replacement token validated and saved securely. Nothing was published.")
+        return
+
     TOKEN = load_current_token()
+    if mode == "check":
+        recent_captions()
+        day = int(state["next_day"])
+        posts = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        if day <= len(posts):
+            if not MEDIA_BASE_URL:
+                raise RuntimeError("Set MEDIA_BASE_URL in GitHub settings.")
+            for number in (1, 2):
+                check_public_image(image_url(day, number))
+            announce(f"Instagram access and day {day:02} images checked. Nothing was published.")
+        else:
+            announce("Instagram access checked. All carousels are complete. Nothing was published.")
+        return
+
+    if not MEDIA_BASE_URL:
+        raise RuntimeError("Set MEDIA_BASE_URL in GitHub settings.")
+    posts = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    if state.get("last_published_date") == today:
+        announce(f"Carousel already posted on {today} (Chișinău). Nothing to do.")
+        return
+    if int(state["next_day"]) > len(posts):
+        announce("All carousels have been posted. Nothing to do.")
+        return
     if state.get("token_refreshed_at"):
         token_age = (date.fromisoformat(today) - date.fromisoformat(state["token_refreshed_at"])).days
         if token_age >= 30:
             TOKEN = refresh_token(TOKEN)
-            TOKEN_FILE.write_bytes(Fernet(base64.urlsafe_b64encode(
-                hashlib.sha256(original_token.encode("utf-8")).digest()
-            )).encrypt(TOKEN.encode("utf-8")) + b"\n")
+            store_token(TOKEN, original_token)
             state["token_refreshed_at"] = today
             save_state(state)
             announce("Instagram access token refreshed securely.")
     else:
         state["token_refreshed_at"] = today
         save_state(state)
-    if state.get("last_published_date") == today:
-        announce(f"Carousel already posted on {today} (Chișinău). Nothing to do.")
-        return
     day = int(state["next_day"])
-    if day > len(posts):
-        announce("All 90 carousels have been posted. Nothing to do.")
-        return
     post = posts[day - 1]
     if post["day"] != day:
         raise RuntimeError("Post manifest is out of order")
@@ -203,8 +252,11 @@ def main():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=("check", "replace-token", "publish"), default="publish")
+    args = parser.parse_args()
     try:
-        main()
+        main(args.mode)
     except (RuntimeError, KeyError, ValueError) as exc:
         announce(f"Publishing stopped: {exc}")
         sys.exit(1)
