@@ -1,0 +1,67 @@
+name: Publish Python Next Gen launch
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/python-next-gen-launch.yml']
+permissions:
+  contents: read
+concurrency:
+  group: certipass-instagram-publishing
+  cancel-in-progress: false
+jobs:
+  publish-launch:
+    if: github.event.head_commit.message == 'Publish approved Python Next Gen carousel'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'cryptography>=44,<48'
+      - name: Publish the exact approved Python Next Gen carousel once
+        env:
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          IG_USER_ID: ${{ vars.IG_USER_ID }}
+          META_GRAPH_VERSION: v26.0
+        run: |
+          python - <<'PY'
+          import os
+          import publish as ig
+          caption = (
+              "Finally on CertiPass: Python Next Gen. Sorry for the wait!\n\n"
+              "Acum poți scrie și rula codul direct în browser. Apeși „Rulează” ca să vezi rezultatul, "
+              "apoi „Verifică” ca să afli dacă soluția trece testele exercițiului.\n\n"
+              "Intră pe certipass.md și încearcă primul exercițiu."
+          )
+          if ig.IG_USER_ID != "17841431480134543" or not ig.TOKEN:
+              raise SystemExit("Target account or credential does not match the approved CertiPass account.")
+          ig.TOKEN = ig.load_current_token()
+          account = ig.request(ig.IG_USER_ID, {"fields": "username"})
+          if account.get("username") != "certipass.md":
+              raise SystemExit("Meta did not confirm the destination as certipass.md.")
+          existing = ig.request(f"{ig.IG_USER_ID}/media", {"fields": "id,caption,permalink", "limit": 25})
+          for post in existing.get("data", []):
+              if post.get("caption") == caption:
+                  print("Already published:", post.get("permalink") or post["id"])
+                  raise SystemExit(0)
+          base = f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{os.environ['GITHUB_SHA']}/images"
+          urls = [f"{base}/python-next-gen-launch-{i:02}.jpg" for i in range(1, 4)]
+          for url in urls:
+              ig.check_public_image(url)
+          children = []
+          for url in urls:
+              obj = ig.request(f"{ig.IG_USER_ID}/media", {"image_url": url, "is_carousel_item": "true"}, method="POST")
+              children.append(obj["id"])
+          parent = ig.request(f"{ig.IG_USER_ID}/media", {"media_type": "CAROUSEL", "children": ",".join(children), "caption": caption}, method="POST")
+          ig.wait_until_ready(parent["id"])
+          post = ig.request(f"{ig.IG_USER_ID}/media_publish", {"creation_id": parent["id"]}, method="POST")
+          print("Published Python Next Gen carousel:", post["id"])
+          try:
+              details = ig.request(post["id"], {"fields": "permalink"})
+              print("Instagram permalink:", details.get("permalink", "not returned"))
+          except RuntimeError:
+              print("Published; permalink lookup was unavailable.")
+          PY
