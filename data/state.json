@@ -1,6 +1,6 @@
 {
-  "next_day": 41,
-  "last_published_date": "2026-12-25",
+  "next_day": 42,
+  "last_published_date": "2026-12-26",
   "history": [
     {
       "day": 1,
@@ -201,6 +201,11 @@
       "day": 40,
       "date": "2026-12-25",
       "media_id": "18038219540918748"
+    },
+    {
+      "day": 41,
+      "date": "2026-12-26",
+      "media_id": "18169844581493439"
     }
   ],
   "token_refreshed_at": "2026-12-08"
